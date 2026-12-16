@@ -14,16 +14,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Foundation::CLIPBRD_E_CANT_OPEN,
-    System::{
-        Com::IDataObject,
-        Ole::{
-            OleFlushClipboard, OleGetClipboard, OleInitialize, OleSetClipboard, OleUninitialize,
-            CF_UNICODETEXT,
-        },
-    },
-};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::{
     Foundation::{GetLastError, GlobalFree, SetLastError},
     System::{
@@ -38,8 +29,29 @@ use windows_sys::Win32::{
 
 const CLIPBOARD_OPEN_ATTEMPTS: usize = 5;
 const CLIPBOARD_OPEN_RETRY_DELAY: Duration = Duration::from_millis(5);
-const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(400);
+// Restoring now actually succeeds (it never did with the OLE snapshot), so give
+// slower paste targets (Chromium/Electron apps) time to read the transcript
+// before the previous clipboard comes back.
+const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(1000);
 const OPENWRITR_MARKER_FORMAT_NAME: &str = "OpenWritr.AutoPasteMarker";
+/// Upper bound on how much clipboard data the automatic-paste snapshot copies.
+/// Anything larger is left alone instead of being duplicated in memory.
+const CLIPBOARD_SNAPSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+// Standard clipboard formats whose handles are GDI objects or owner-defined
+// rather than HGLOBAL memory, so their bytes can't be copied with GlobalLock.
+// Windows synthesizes HGLOBAL equivalents (e.g. CF_DIB for CF_BITMAP), which
+// the snapshot copies instead.
+const CF_BITMAP: u32 = 2;
+const CF_METAFILEPICT: u32 = 3;
+const CF_PALETTE: u32 = 9;
+const CF_ENHMETAFILE: u32 = 14;
+const CF_OWNERDISPLAY: u32 = 0x0080;
+const CF_DSPBITMAP: u32 = 0x0082;
+const CF_DSPMETAFILEPICT: u32 = 0x0083;
+const CF_DSPENHMETAFILE: u32 = 0x008E;
+const CF_PRIVATEFIRST: u32 = 0x0200;
+const CF_GDIOBJLAST: u32 = 0x03FF;
 
 static NEXT_MARKER_ID: AtomicU64 = AtomicU64::new(1);
 static OPENWRITR_MARKER_FORMAT: OnceCell<u32> = OnceCell::new();
@@ -107,6 +119,7 @@ enum RestoreDecision {
     SkipMarkerChanged,
     SkipFormatsChanged,
     SkipHandoffChanged,
+    SkipUnrestorable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,9 +134,20 @@ enum InjectionFailureAction {
     RestoreAfterDelay,
 }
 
+/// A copy of the clipboard taken before automatic paste.
+///
+/// This deliberately holds owned bytes rather than the `IDataObject` returned by
+/// `OleGetClipboard()`: that object is a live view of whatever is *currently* on
+/// the clipboard, so once the transcript is injected it no longer refers to the
+/// user's data, and handing it back to `OleSetClipboard` failed every time and
+/// could crash inside ole32 (0xC000041D) on the non-pumping worker thread.
 enum ClipboardSnapshot {
     Empty,
-    DataObject(IDataObject),
+    Formats(Vec<(u32, Vec<u8>)>),
+    /// The clipboard held data the snapshot can't copy safely (only GDI/owner
+    /// handles, or more than `CLIPBOARD_SNAPSHOT_MAX_BYTES`). Restoring is skipped
+    /// and the transcript stays on the clipboard.
+    Unrestorable,
 }
 
 enum RestoreCommand {
@@ -139,8 +163,6 @@ struct PendingClipboardRestore {
 struct ClipboardOpenGuard {
     closed: bool,
 }
-
-struct OleClipboardApartment;
 
 struct PasteSimulationError {
     error: anyhow::Error,
@@ -345,6 +367,7 @@ fn guard_rejection_action(decision: RestoreDecision) -> GuardRejectionAction {
         | RestoreDecision::SkipMarkerChanged
         | RestoreDecision::SkipFormatsChanged
         | RestoreDecision::SkipHandoffChanged => GuardRejectionAction::PreserveChangedClipboard,
+        RestoreDecision::SkipUnrestorable => GuardRejectionAction::CopyTranscript,
     }
 }
 
@@ -465,74 +488,108 @@ impl Drop for RestorationPermit {
 
 impl ClipboardSnapshot {
     fn capture() -> Result<(Self, ClipboardIdentity)> {
-        let initial_identity = current_clipboard_identity()
-            .context("read the Windows clipboard sequence before automatic paste")?;
-        let snapshot = if clipboard_has_formats()
-            .context("inspect the current clipboard before automatic paste")?
-        {
-            Self::DataObject(ole_clipboard_retry(
-                "snapshot the clipboard contents",
-                || unsafe { OleGetClipboard() },
-            )?)
-        } else {
-            Self::Empty
-        };
-        let final_identity = current_clipboard_identity()
-            .context("re-read the Windows clipboard sequence after snapshotting it")?;
+        let marker_format = openwritr_marker_format()?;
+        with_open_clipboard("snapshot the clipboard before automatic paste", || {
+            let snapshot = Self::copy_open_clipboard(marker_format)?;
+            // Read the identity after copying: rendering delayed formats can bump
+            // the sequence number, and the clipboard can't change while it is open.
+            let identity = current_clipboard_identity()
+                .context("read the Windows clipboard sequence after snapshotting it")?;
+            Ok((snapshot, identity))
+        })
+    }
 
-        if initial_identity.sequence != final_identity.sequence {
-            return Err(anyhow!(
-                "automatic paste aborted because the clipboard changed while OpenWritr was snapshotting it"
-            ));
+    /// Copies every HGLOBAL-backed format. Must be called with the clipboard open.
+    fn copy_open_clipboard(marker_format: u32) -> Result<Self> {
+        let mut formats = Vec::new();
+        let mut saw_any_format = false;
+        let mut total_bytes = 0usize;
+        let mut format = 0u32;
+        loop {
+            unsafe { SetLastError(0) };
+            format = unsafe { EnumClipboardFormats(format) };
+            if format == 0 {
+                let error = unsafe { GetLastError() };
+                if error != 0 {
+                    return Err(std::io::Error::from_raw_os_error(error as i32))
+                        .context("enumerate the current Windows clipboard formats");
+                }
+                break;
+            }
+            saw_any_format = true;
+            if format == marker_format || !is_copyable_clipboard_format(format) {
+                continue;
+            }
+
+            let handle = unsafe { GetClipboardData(format) };
+            if handle.is_null() {
+                // Delayed rendering can fail for individual formats; keep the rest.
+                continue;
+            }
+            let Ok(bytes) = read_global_bytes(handle) else {
+                continue;
+            };
+            total_bytes = total_bytes.saturating_add(bytes.len());
+            if total_bytes > CLIPBOARD_SNAPSHOT_MAX_BYTES {
+                return Ok(Self::Unrestorable);
+            }
+            formats.push((format, bytes));
         }
 
-        Ok((snapshot, final_identity))
+        Ok(match (saw_any_format, formats.is_empty()) {
+            (false, _) => Self::Empty,
+            (true, true) => Self::Unrestorable,
+            (true, false) => Self::Formats(formats),
+        })
+    }
+
+    /// Writes the snapshot back. Must be called with the clipboard open.
+    fn write_open_clipboard(formats: &[(u32, Vec<u8>)]) -> Result<()> {
+        unsafe {
+            if EmptyClipboard() == 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("empty the Windows clipboard to restore the snapshot");
+            }
+        }
+        for (format, bytes) in formats {
+            set_clipboard_memory(*format, bytes)?;
+        }
+        Ok(())
     }
 
     fn restore_unconditionally(&self) -> Result<()> {
         match self {
             ClipboardSnapshot::Empty => clear_clipboard(),
-            ClipboardSnapshot::DataObject(data_object) => {
-                ole_clipboard_retry("restore the clipboard snapshot", || unsafe {
-                    OleSetClipboard(data_object)
-                })?;
-                ole_clipboard_retry("persist the restored clipboard snapshot", || unsafe {
-                    OleFlushClipboard()
-                })?;
-                Ok(())
+            ClipboardSnapshot::Formats(formats) => {
+                with_open_clipboard("restore the clipboard snapshot", || {
+                    Self::write_open_clipboard(formats)
+                })
             }
+            ClipboardSnapshot::Unrestorable => Ok(()),
         }
     }
 
     fn restore_if_current(&self, expected_identity: ClipboardIdentity) -> Result<RestoreDecision> {
-        match self {
-            ClipboardSnapshot::Empty => {
-                with_open_clipboard("restore an empty clipboard snapshot", || {
-                    if current_clipboard_identity()? != expected_identity {
-                        return Ok(RestoreDecision::SkipHandoffChanged);
-                    }
-                    unsafe {
-                        if EmptyClipboard() == 0 {
-                            return Err(std::io::Error::last_os_error())
-                                .context("empty the Windows clipboard");
-                        }
-                    }
-                    Ok(RestoreDecision::Restore)
-                })
+        let formats = match self {
+            ClipboardSnapshot::Empty => None,
+            ClipboardSnapshot::Formats(formats) => Some(formats),
+            ClipboardSnapshot::Unrestorable => return Ok(RestoreDecision::SkipUnrestorable),
+        };
+        with_open_clipboard("restore the clipboard snapshot", || {
+            if current_clipboard_identity()? != expected_identity {
+                return Ok(RestoreDecision::SkipHandoffChanged);
             }
-            ClipboardSnapshot::DataObject(data_object) => {
-                if current_clipboard_identity()? != expected_identity {
-                    return Ok(RestoreDecision::SkipHandoffChanged);
-                }
-                ole_clipboard_retry("restore the clipboard snapshot", || unsafe {
-                    OleSetClipboard(data_object)
-                })?;
-                ole_clipboard_retry("persist the restored clipboard snapshot", || unsafe {
-                    OleFlushClipboard()
-                })?;
-                Ok(RestoreDecision::Restore)
+            match formats {
+                None => unsafe {
+                    if EmptyClipboard() == 0 {
+                        return Err(std::io::Error::last_os_error())
+                            .context("empty the Windows clipboard");
+                    }
+                },
+                Some(formats) => Self::write_open_clipboard(formats)?,
             }
-        }
+            Ok(RestoreDecision::Restore)
+        })
     }
 }
 
@@ -593,21 +650,6 @@ impl Drop for ClipboardOpenGuard {
     }
 }
 
-impl OleClipboardApartment {
-    fn initialize() -> Result<Self> {
-        unsafe { OleInitialize(None) }.context("initialize the OLE clipboard apartment")?;
-        Ok(Self)
-    }
-}
-
-impl Drop for OleClipboardApartment {
-    fn drop(&mut self) {
-        unsafe {
-            OleUninitialize();
-        }
-    }
-}
-
 impl PasteSimulationError {
     fn new(error: anyhow::Error, paste_attempted: bool) -> Self {
         Self {
@@ -626,7 +668,6 @@ fn run_clipboard_worker(
 ) {
     let mut ready_sent = false;
     let result: Result<()> = (|| {
-        let _ole = OleClipboardApartment::initialize()?;
         let (snapshot, captured_identity) = ClipboardSnapshot::capture()?;
         let payload = InjectedClipboardPayload::new(&text)?;
         let injected_identity = match write_injected_payload(captured_identity, &payload) {
@@ -764,6 +805,11 @@ fn log_restore_result(result: Result<RestoreDecision>) {
         Ok(RestoreDecision::SkipCancelled) => {
             tracing::info!("clipboard restoration cancelled during discard shutdown")
         }
+        Ok(RestoreDecision::SkipUnrestorable) => {
+            tracing::info!(
+                "previous clipboard contents could not be copied; leaving the transcript on the clipboard"
+            )
+        }
         Ok(decision) => {
             tracing::info!(
                 ?decision,
@@ -850,24 +896,6 @@ fn send_paste_keys(enigo: &mut Enigo) -> std::result::Result<(), PasteSimulation
     }
 
     Ok(())
-}
-
-fn clipboard_has_formats() -> Result<bool> {
-    with_open_clipboard("inspect the current clipboard contents", || unsafe {
-        SetLastError(0);
-        let first_format = EnumClipboardFormats(0);
-        if first_format == 0 {
-            let error = GetLastError();
-            if error == 0 {
-                Ok(false)
-            } else {
-                Err(std::io::Error::last_os_error())
-                    .context("enumerate the current Windows clipboard formats")
-            }
-        } else {
-            Ok(true)
-        }
-    })
 }
 
 fn current_clipboard_identity() -> Result<ClipboardIdentity> {
@@ -1037,25 +1065,6 @@ fn read_global_bytes(handle: *mut core::ffi::c_void) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn ole_clipboard_retry<T>(
-    action: &str,
-    mut operation: impl FnMut() -> windows::core::Result<T>,
-) -> Result<T> {
-    let mut attempts = CLIPBOARD_OPEN_ATTEMPTS;
-    loop {
-        match operation() {
-            Ok(value) => return Ok(value),
-            Err(error) if error.code() == CLIPBRD_E_CANT_OPEN && attempts > 0 => {
-                attempts -= 1;
-                thread::sleep(CLIPBOARD_OPEN_RETRY_DELAY);
-            }
-            Err(error) => {
-                return Err(error).with_context(|| format!("{action} through the OLE clipboard"));
-            }
-        }
-    }
-}
-
 fn with_open_clipboard<T>(action: &str, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     let guard = ClipboardOpenGuard::open(action)?;
     let result = operation();
@@ -1069,6 +1078,22 @@ fn with_open_clipboard<T>(action: &str, operation: impl FnOnce() -> Result<T>) -
             "{error}; additionally failed to close the Windows clipboard: {close_error}"
         )),
     }
+}
+
+/// Whether a clipboard format's handle is HGLOBAL memory that can be copied byte for byte.
+fn is_copyable_clipboard_format(format: u32) -> bool {
+    !matches!(
+        format,
+        CF_BITMAP
+            | CF_METAFILEPICT
+            | CF_PALETTE
+            | CF_ENHMETAFILE
+            | CF_OWNERDISPLAY
+            | CF_DSPBITMAP
+            | CF_DSPMETAFILEPICT
+            | CF_DSPENHMETAFILE
+            | CF_PRIVATEFIRST..=CF_GDIOBJLAST
+    )
 }
 
 fn openwritr_marker_format() -> Result<u32> {
@@ -1103,9 +1128,10 @@ fn wide_null(text: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::{
-        guard_rejection_action, injection_failure_action, normalize_clipboard_text, should_restore,
-        ClipboardIdentity, ClipboardObservation, DeliveryMode, GuardRejectionAction,
-        InjectedClipboardPayload, InjectionFailureAction, RestorationBarrier, RestoreDecision,
+        guard_rejection_action, injection_failure_action, is_copyable_clipboard_format,
+        normalize_clipboard_text, should_restore, ClipboardIdentity, ClipboardObservation,
+        DeliveryMode, GuardRejectionAction, InjectedClipboardPayload, InjectionFailureAction,
+        RestorationBarrier, RestoreDecision,
     };
     use std::sync::Arc;
     use std::time::Duration;
@@ -1344,5 +1370,27 @@ mod tests {
         assert!(barrier.wait_for_delay_or_cancel(Duration::from_secs(60)));
         drop(permit);
         assert!(barrier.wait_for_completion(Duration::ZERO));
+    }
+
+    #[test]
+    fn snapshot_copies_memory_formats_and_skips_handle_formats() {
+        // CF_TEXT, CF_DIB, CF_UNICODETEXT, CF_HDROP, CF_DIBV5 and registered formats are HGLOBAL.
+        for format in [1, 8, 13, 15, 17, 0xC000, 0xC123] {
+            assert!(is_copyable_clipboard_format(format), "format {format:#x}");
+        }
+        // GDI/owner handles, display formats, and the private/GDI-object ranges are not.
+        for format in [
+            2, 3, 9, 14, 0x80, 0x82, 0x83, 0x8E, 0x200, 0x2FF, 0x300, 0x3FF,
+        ] {
+            assert!(!is_copyable_clipboard_format(format), "format {format:#x}");
+        }
+    }
+
+    #[test]
+    fn unrestorable_snapshot_keeps_the_transcript_when_paste_is_cancelled() {
+        assert_eq!(
+            guard_rejection_action(RestoreDecision::SkipUnrestorable),
+            GuardRejectionAction::CopyTranscript
+        );
     }
 }
