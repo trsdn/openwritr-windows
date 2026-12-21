@@ -166,7 +166,10 @@ mod tests {
             outcome,
             EnhanceOutcome::raw_fallback(
                 source,
-                FallbackReason::IntegrityRejected(vec![ViolationKind::TranscriptExpanded])
+                FallbackReason::IntegrityRejected(vec![
+                    ViolationKind::UnsupportedDigitAdded,
+                    ViolationKind::TranscriptExpanded,
+                ])
             )
         );
     }
