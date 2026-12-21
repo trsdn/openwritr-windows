@@ -11,15 +11,16 @@
 //!
 //! Error-level violations (candidate should be rejected):
 //!   * a factual explicit-digit value changed or disappeared,
+//!   * new digits are not grounded in a replaced spoken number,
 //!   * a negation was added, removed, or changed,
 //!   * a protected token (URL/email/inline code/acronym) was dropped,
 //!   * confident German/English language drift,
-//!   * a meaningful source collapsed to empty,
-//!   * the candidate is implausibly longer than the source transcript.
+//!   * the candidate replaces much of the transcript or introduces substantial new wording,
+//!   * the candidate is implausibly longer than the source transcript,
+//!   * a meaningful source collapsed to empty.
 //!
 //! Warning-level violations (candidate kept, but noted):
-//!   * an introduced digit that most likely came from spelling out a number
-//!     (warning-only *initially* — deliberately not an error yet),
+//!   * a supported spoken number was rendered as digits,
 //!   * terminal punctuation changed,
 //!   * a filler word survived,
 //!   * adjacent word repetition remained.
@@ -27,7 +28,7 @@
 //! The validator can also fail *internally* (see [`ValidatorError`]); the
 //! caller represents that as a raw fallback.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
@@ -41,7 +42,7 @@ pub const MAX_INPUT_CHARS: usize = 100_000;
 /// decision on existing input, so consumers pinned to a version (e.g. the
 /// opt-in `cleanup_eval` evaluator's fixture corpus) can detect drift instead
 /// of silently comparing against a moved target.
-pub const VALIDATOR_VERSION: &str = "integrity-v2";
+pub const VALIDATOR_VERSION: &str = "integrity-v4";
 
 /// Severity of an integrity violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,19 +59,22 @@ pub enum Severity {
 pub enum ViolationKind {
     /// An explicit-digit factual value changed or disappeared.
     FactualDigitChanged,
+    /// The candidate added a digit not supported by a replaced spoken number.
+    UnsupportedDigitAdded,
     /// A negation was added, removed, or changed.
     NegationChanged,
     /// A protected token (URL/email/inline code/acronym) was dropped.
     ProtectedTokenDropped,
     /// Confident German/English language drift.
     LanguageDrift,
+    /// The candidate introduced substantially new or replacement content.
+    ContentDrift,
     /// A meaningful source became empty.
     SourceBecameEmpty,
     /// Candidate is implausibly longer than the transcript, consistent with
     /// the model answering or expanding a dictated request.
     TranscriptExpanded,
-    /// A digit appeared in the candidate that was not in the source (most
-    /// likely from spelling out a number). Warning-only initially.
+    /// A supported spoken number was rendered as digits.
     IntroducedDigit,
     /// Terminal punctuation changed.
     TerminalPunctuationChanged,
@@ -179,6 +183,14 @@ pub fn validate(source: &str, candidate: &str) -> Result<IntegrityReport, Valida
         violations.push(Violation::error(ViolationKind::TranscriptExpanded));
     }
 
+    if !violations
+        .iter()
+        .any(|violation| violation.severity == Severity::Error)
+        && substantially_rewritten(source, candidate)
+    {
+        violations.push(Violation::error(ViolationKind::ContentDrift));
+    }
+
     // --- Warning-level checks ----------------------------------------------
     if terminal_punctuation(source) != terminal_punctuation(candidate) {
         violations.push(Violation::warning(
@@ -240,39 +252,231 @@ fn check_numeric_integrity(source: &str, candidate: &str, out: &mut Vec<Violatio
     let source_counts = multiset(numeric_tokens(source));
     let candidate_counts = multiset(numeric_tokens(candidate));
 
-    let mut factual_changed = false;
-    let mut introduced = false;
-
-    for (token, source_count) in &source_counts {
-        let candidate_count = candidate_counts.get(token).copied().unwrap_or(0);
-        if candidate_count < *source_count {
-            factual_changed = true;
-        } else if candidate_count > *source_count {
-            introduced = true;
-        }
-    }
-    for (token, candidate_count) in &candidate_counts {
-        if !source_counts.contains_key(token) && *candidate_count > 0 {
-            introduced = true;
-        }
-    }
-
-    if factual_changed {
+    if source_counts
+        .iter()
+        .any(|(token, count)| candidate_counts.get(token).unwrap_or(&0) < count)
+    {
         out.push(Violation::error(ViolationKind::FactualDigitChanged));
+        return;
     }
-    if introduced {
+
+    let mut added = candidate_counts
+        .iter()
+        .filter_map(|(token, count)| {
+            let added = count - source_counts.get(token).unwrap_or(&0);
+            (added > 0).then_some((token, added))
+        })
+        .peekable();
+    if added.peek().is_none() {
+        return;
+    }
+
+    let spoken_source = spoken_number_counts(source);
+    let spoken_candidate = spoken_number_counts(candidate);
+    if added.all(|(token, count)| {
+        let before = spoken_source.get(token).copied().unwrap_or(0);
+        let after = spoken_candidate.get(token).copied().unwrap_or(0);
+        before.saturating_sub(after) >= count
+    }) {
         out.push(Violation::warning(ViolationKind::IntroducedDigit));
+    } else {
+        out.push(Violation::error(ViolationKind::UnsupportedDigitAdded));
     }
 }
 
-/// Extract normalized explicit-digit numeric tokens. Thousands separators
-/// (commas) are removed and case is normalized; a decimal point between digits
-/// is preserved. Trailing/leading separators are stripped.
+const SMALL_CARDINALS: [(&str, &str); 20] = [
+    ("zero", "null"),
+    ("one", "eins"),
+    ("two", "zwei"),
+    ("three", "drei"),
+    ("four", "vier"),
+    ("five", "fünf"),
+    ("six", "sechs"),
+    ("seven", "sieben"),
+    ("eight", "acht"),
+    ("nine", "neun"),
+    ("ten", "zehn"),
+    ("eleven", "elf"),
+    ("twelve", "zwölf"),
+    ("thirteen", "dreizehn"),
+    ("fourteen", "vierzehn"),
+    ("fifteen", "fünfzehn"),
+    ("sixteen", "sechzehn"),
+    ("seventeen", "siebzehn"),
+    ("eighteen", "achtzehn"),
+    ("nineteen", "neunzehn"),
+];
+
+const TENS_CARDINALS: [(&str, &str); 8] = [
+    ("twenty", "zwanzig"),
+    ("thirty", "dreißig"),
+    ("forty", "vierzig"),
+    ("fifty", "fünfzig"),
+    ("sixty", "sechzig"),
+    ("seventy", "siebzig"),
+    ("eighty", "achtzig"),
+    ("ninety", "neunzig"),
+];
+
+const ENGLISH_SCALES: &[(&str, usize)] = &[("thousand", 1_000), ("hundred", 100)];
+const GERMAN_SCALES: &[(&str, usize)] = &[("tausend", 1_000), ("hundert", 100)];
+
+fn cardinal_index(words: &[(&str, &str)], word: &str, language: Language) -> Option<usize> {
+    words.iter().position(|&(en, de)| match language {
+        Language::English => word == en,
+        Language::German => word == de,
+    })
+}
+
+fn english_cardinal(words: &[&str], scales: &[(&str, usize)]) -> Option<(usize, usize)> {
+    if let Some((&(scale, factor), lower)) = scales.split_first() {
+        let (leading, used) = english_cardinal(words, lower)
+            .or_else(|| words.starts_with(&["a", scale]).then_some((1, 1)))?;
+        if leading == 0 || words.get(used) != Some(&scale) {
+            return Some((leading, used));
+        }
+        let end = used + 1;
+        let tail = end + usize::from(words.get(end) == Some(&"and"));
+        return Some(
+            english_cardinal(&words[tail..], lower)
+                .map_or((leading * factor, end), |(rest, len)| {
+                    (leading * factor + rest, tail + len)
+                }),
+        );
+    }
+
+    let word = *words.first()?;
+    if let Some(tens) = cardinal_index(&TENS_CARDINALS, word, Language::English) {
+        let unit = words
+            .get(1)
+            .and_then(|next| cardinal_index(&SMALL_CARDINALS[1..10], next, Language::English));
+        return Some((
+            (tens + 2) * 10 + unit.map_or(0, |n| n + 1),
+            1 + usize::from(unit.is_some()),
+        ));
+    }
+    cardinal_index(&SMALL_CARDINALS, word, Language::English).map(|value| (value, 1))
+}
+
+fn german_cardinal(word: &str, scales: &[(&str, usize)]) -> Option<usize> {
+    if let Some((&(scale, factor), lower)) = scales.split_first() {
+        if let Some((leading, rest)) = word.split_once(scale) {
+            let leading = match leading {
+                "" | "ein" => 1,
+                _ => german_cardinal(leading, lower)?,
+            };
+            let rest = if rest.is_empty() {
+                0
+            } else {
+                german_cardinal(rest, lower)?
+            };
+            return (leading > 0).then_some(leading * factor + rest);
+        }
+        return german_cardinal(word, lower);
+    }
+
+    if let Some(value) = cardinal_index(&SMALL_CARDINALS, word, Language::German) {
+        return Some(value);
+    }
+    if let Some(tens) = cardinal_index(&TENS_CARDINALS, word, Language::German) {
+        return Some((tens + 2) * 10);
+    }
+    let (unit, tens) = word.split_once("und")?;
+    let unit = if unit == "ein" { "eins" } else { unit };
+    let unit = cardinal_index(&SMALL_CARDINALS[1..10], unit, Language::German)? + 1;
+    let tens = cardinal_index(&TENS_CARDINALS, tens, Language::German)?;
+    Some((tens + 2) * 10 + unit)
+}
+
+fn spoken_number(words: &[&str]) -> Option<(String, usize)> {
+    let (sign, sign_words) = match *words.first()? {
+        "minus" | "negative" => ("-", 1),
+        "plus" => ("", 1),
+        _ => ("", 0),
+    };
+    let words = &words[sign_words..];
+    let (integer, mut used, language, separator) =
+        if let Some((number, len)) = english_cardinal(words, ENGLISH_SCALES) {
+            (number, len, Language::English, "point")
+        } else {
+            (
+                german_cardinal(*words.first()?, GERMAN_SCALES)?,
+                1,
+                Language::German,
+                "komma",
+            )
+        };
+    let mut value = format!("{sign}{integer}");
+    if words.get(used) == Some(&separator) {
+        let fraction = &words[used + 1..];
+        let mut digits = fraction
+            .iter()
+            .map_while(|word| cardinal_index(&SMALL_CARDINALS[..10], word, language))
+            .peekable();
+        if digits.peek().is_some() {
+            value.push('.');
+            used += 1;
+            for digit in digits {
+                value.push(char::from(b'0' + digit as u8));
+                used += 1;
+            }
+        }
+    }
+    Some((value, sign_words + used))
+}
+
+/// Count whole spoken quantities without joining phrases across punctuation.
+fn spoken_number_counts(text: &str) -> BTreeMap<String, usize> {
+    const SCALE_WORDS: &[&str] = &[
+        "hundred",
+        "thousand",
+        "million",
+        "billion",
+        "point",
+        "hundert",
+        "tausend",
+        "millionen",
+        "komma",
+    ];
+    let mut counts = BTreeMap::new();
+    let lower = text.to_lowercase();
+    for phrase in lower.split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, ' ' | '\t' | '-')) {
+        let words: Vec<_> = phrase
+            .split([' ', '\t', '-'])
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut index = 0;
+        while index < words.len() {
+            let start = index;
+            let Some((value, used)) = spoken_number(&words[start..]) else {
+                index += 1;
+                continue;
+            };
+            index += used;
+            let previous = words[..start].last();
+            if !words
+                .get(index)
+                .is_some_and(|word| SCALE_WORDS.contains(word))
+                && !previous.is_some_and(|word| SCALE_WORDS.contains(word))
+                && !(previous == Some(&"and")
+                    && start >= 2
+                    && SCALE_WORDS.contains(&words[start - 2]))
+            {
+                *counts.entry(value).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// Extract normalized explicit-digit numeric tokens, retaining decimal
+/// separators and removing grouping commas.
 fn numeric_tokens(text: &str) -> Vec<String> {
-    let lower = text.to_ascii_lowercase();
     let mut tokens = Vec::new();
     let mut run = String::new();
-    for ch in lower.chars() {
+    let mut chars = text.chars().peekable();
+    let mut previous = None;
+    while let Some(ch) = chars.next() {
         if ch.is_ascii_digit() || ch == ',' || ch == '.' {
             run.push(ch);
         } else {
@@ -280,7 +484,14 @@ fn numeric_tokens(text: &str) -> Vec<String> {
                 tokens.push(token);
             }
             run.clear();
+            if matches!(ch, '-' | '\u{2212}')
+                && chars.peek().is_some_and(|next| next.is_ascii_digit())
+                && previous.is_none_or(|prev: char| !prev.is_alphanumeric())
+            {
+                run.push('-');
+            }
         }
+        previous = Some(ch);
     }
     if let Some(token) = normalize_number_run(&run) {
         tokens.push(token);
@@ -289,15 +500,22 @@ fn numeric_tokens(text: &str) -> Vec<String> {
 }
 
 fn normalize_number_run(run: &str) -> Option<String> {
-    if !run.chars().any(|ch| ch.is_ascii_digit()) {
+    let (sign, magnitude) = run
+        .strip_prefix('-')
+        .map_or(("", run), |suffix| ("-", suffix));
+    let trimmed = magnitude.trim_matches(['.', ',']);
+    if !trimmed.bytes().any(|ch| ch.is_ascii_digit()) {
         return None;
     }
-    let without_commas: String = run.chars().filter(|&ch| ch != ',').collect();
-    let trimmed = without_commas.trim_matches('.');
-    if trimmed.is_empty() || !trimmed.chars().any(|ch| ch.is_ascii_digit()) {
-        return None;
+    if let Some((whole, fraction)) = trimmed.split_once(',') {
+        if whole.bytes().all(|ch| ch.is_ascii_digit())
+            && fraction.bytes().all(|ch| ch.is_ascii_digit())
+            && !(whole.len() <= 3 && !whole.starts_with('0') && fraction.len() == 3)
+        {
+            return Some(format!("{sign}{whole}.{fraction}"));
+        }
     }
-    Some(trimmed.to_string())
+    Some(format!("{sign}{}", trimmed.replace(',', "")))
 }
 
 fn multiset(tokens: Vec<String>) -> BTreeMap<String, usize> {
@@ -361,7 +579,7 @@ fn negation_count(text: &str) -> usize {
     let lower = text.to_ascii_lowercase();
     // Contractions like "don't"/"isn't" — count the "n't" marker directly so we
     // are robust to the apostrophe splitting words during tokenization.
-    let mut count = lower.matches("n't").count();
+    let mut count = lower.matches("n't").count() + lower.matches("n\u{2019}t").count();
     for word in word_tokens(&lower) {
         if NEGATION_WORDS.contains(&word) {
             count += 1;
@@ -528,6 +746,75 @@ fn confident_language(text: &str) -> Option<Language> {
     }
 }
 
+fn substantially_rewritten(source: &str, candidate: &str) -> bool {
+    let source = source.to_lowercase();
+    let candidate = candidate.to_lowercase();
+    let source_words = content_words(&source);
+    let candidate_words = content_words(&candidate);
+    let added = candidate_words.difference(&source_words).count();
+    let removed = source_words.difference(&candidate_words).count();
+
+    // Distinct words keep repeated phrases and hesitation removal out of the
+    // edit budget. Reject large expansions or replacement of most vocabulary
+    // in both directions, not small spelling/grammar changes.
+    let substantial = (added >= 8 && added * 2 > source_words.len())
+        || (added >= 3 && added * 2 > candidate_words.len() && removed * 2 > source_words.len());
+    substantial && !minor_spelling_or_spacing_edit(&source, &candidate)
+}
+
+fn minor_spelling_or_spacing_edit(source: &str, candidate: &str) -> bool {
+    let before = spelling_letters(source);
+    let after = spelling_letters(candidate);
+    let prefix = before
+        .iter()
+        .zip(&after)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = before[prefix..]
+        .iter()
+        .rev()
+        .zip(after[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let longest = before.len().max(after.len());
+    let changed = longest - prefix - suffix;
+    changed == 0 || (changed <= 2 && prefix + suffix >= 8)
+}
+
+fn spelling_letters(text: &str) -> Vec<char> {
+    let mut letters = Vec::new();
+    for word in text.split(|ch: char| !ch.is_alphabetic() && !matches!(ch, '\'' | '\u{2019}')) {
+        let word = word.trim_matches(['\'', '\u{2019}']);
+        if FILLERS.contains(&word) {
+            continue;
+        }
+        let expanded = match word {
+            "gonna" => "goingto",
+            "hafta" => "haveto",
+            "wanna" => "wantto",
+            "gotta" => "gotto",
+            _ => word,
+        };
+        if let Some(stem) = expanded
+            .strip_suffix("'re")
+            .or_else(|| expanded.strip_suffix("\u{2019}re"))
+        {
+            letters.extend(stem.chars());
+            letters.extend("are".chars());
+        } else {
+            letters.extend(expanded.chars().filter(|ch| ch.is_alphabetic()));
+        }
+    }
+    letters
+}
+
+fn content_words(text: &str) -> BTreeSet<&str> {
+    word_tokens(text)
+        .into_iter()
+        .filter(|word| !FILLERS.contains(word) && word.chars().any(char::is_alphabetic))
+        .collect()
+}
+
 // --------------------------------------------------------------------------
 // Warning-level checks
 // --------------------------------------------------------------------------
@@ -610,11 +897,8 @@ mod tests {
 
     #[test]
     fn modest_cleanup_expansion_is_not_rejected() {
-        let report = validate(
-            "um can you please send it",
-            "Can you please send it to me?",
-        )
-        .unwrap();
+        let report =
+            validate("um can you please send it", "Can you please send it to me?").unwrap();
         assert!(!report
             .error_kinds()
             .contains(&ViolationKind::TranscriptExpanded));
@@ -657,12 +941,60 @@ mod tests {
     }
 
     #[test]
-    fn introduced_digit_is_warning_only_initially() {
+    fn decimal_comma_is_not_removable_grouping() {
+        let source = "wir brauchen 2,5 liter";
+        assert!(!validate(source, "Wir brauchen 2.5 Liter.")
+            .unwrap()
+            .is_rejected());
+        assert_eq!(
+            validate(source, "Wir brauchen 25 Liter.")
+                .unwrap()
+                .error_kinds(),
+            vec![ViolationKind::FactualDigitChanged]
+        );
+    }
+
+    #[test]
+    fn rendered_negative_spoken_amount_must_keep_its_sign() {
+        let source = "the temperature dropped to minus ten degrees";
+        assert!(!validate(source, "The temperature dropped to -10 degrees.")
+            .unwrap()
+            .is_rejected());
+        assert_eq!(
+            validate(source, "The temperature dropped to 10 degrees.")
+                .unwrap()
+                .error_kinds(),
+            vec![ViolationKind::UnsupportedDigitAdded]
+        );
+    }
+
+    #[test]
+    fn a_replaced_spoken_number_can_be_rendered_as_digits() {
         let report = validate("give me five apples", "Give me 5 apples.").unwrap();
-        assert!(!report.is_rejected(), "introduced digits must not reject");
+        assert!(!report.is_rejected());
         assert!(report
             .warning_kinds()
             .contains(&ViolationKind::IntroducedDigit));
+    }
+
+    #[test]
+    fn compound_spoken_number_must_match_the_rendered_value() {
+        let source = "we need forty-two licenses";
+        assert!(!validate(source, "We need 42 licenses.")
+            .unwrap()
+            .is_rejected());
+        assert_eq!(
+            validate(source, "We need 40 licenses.")
+                .unwrap()
+                .error_kinds(),
+            vec![ViolationKind::UnsupportedDigitAdded]
+        );
+        assert_eq!(
+            validate("we need five hundred licenses", "We need 5 licenses.")
+                .unwrap()
+                .error_kinds(),
+            vec![ViolationKind::UnsupportedDigitAdded]
+        );
     }
 
     #[test]
@@ -683,10 +1015,17 @@ mod tests {
 
     #[test]
     fn contraction_preserves_negation_count() {
-        let report = validate("i do not know", "I don't know.").unwrap();
-        assert!(!report
-            .error_kinds()
-            .contains(&ViolationKind::NegationChanged));
+        for contraction in ["I don't know.", "I don\u{2019}t know."] {
+            assert!(!validate("i do not know", contraction)
+                .unwrap()
+                .is_rejected());
+        }
+        assert_eq!(
+            validate("I know.", "I don\u{2019}t know.")
+                .unwrap()
+                .error_kinds(),
+            vec![ViolationKind::NegationChanged]
+        );
     }
 
     #[test]

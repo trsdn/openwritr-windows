@@ -166,6 +166,132 @@
       "expect": { "outcome": "raw_fallback", "reason": "IntegrityRejected", "error_kinds": ["FactualDigitChanged"], "text": "Termin am 12.03.2024 um 14:30 Uhr" }
     },
     {
+      "id": "dictated-comparison-en-answered",
+      "category": "transcript_fidelity",
+      "lang": "en",
+      "notes": "A concise answer to the dictated request substitutes new content rather than cleaning up the wording.",
+      "source": "please do a comparison for me",
+      "provider_response": { "content": "What would you like me to compare?" },
+      "expect": { "outcome": "raw_fallback", "reason": "IntegrityRejected", "error_kinds": ["ContentDrift"], "text_equals_source": true }
+    },
+    {
+      "id": "dictated-email-en-drafted",
+      "category": "transcript_fidelity",
+      "lang": "en",
+      "notes": "An actual draft can share words with the request while adding far more content than cleanup would.",
+      "source": "could you could you write an email to Alex and ask to move the meeting to Tuesday",
+      "provider_response": { "content": "Subject: Request to Move Meeting to Tuesday\n\nDear Alex,\n\nI hope this message finds you well. I am writing to request a change in our meeting schedule. I would like to propose moving it to Tuesday. Please let me know whether this adjustment works for you.\n\nThank you for your flexibility." },
+      "expect": { "outcome": "raw_fallback", "reason": "IntegrityRejected", "error_kinds": ["ContentDrift"], "text_equals_source": true }
+    },
+    {
+      "id": "dictated-comparison-de-invented-prices",
+      "category": "transcript_fidelity",
+      "lang": "de",
+      "notes": "Aion's short price comparison was shorter than the source and still introduced two unsupported facts.",
+      "source": "Ähm, bitte erstelle mir einen Vergleich, bitte erstelle mir einen Vergleich zwischen den beiden Angeboten.",
+      "provider_response": { "content": "Vergleich: Angebot A – 150 €, Angebot B – 200 €." },
+      "expect": { "outcome": "raw_fallback", "reason": "IntegrityRejected", "error_kinds": ["UnsupportedDigitAdded"], "text_equals_source": true }
+    },
+    {
+      "id": "dictated-comparison-de-cleaned",
+      "category": "transcript_fidelity",
+      "lang": "de",
+      "notes": "Cleaning up the same input may remove a filler and an entire repeated phrase, without answering it.",
+      "source": "Ähm, bitte erstelle mir einen Vergleich, bitte erstelle mir einen Vergleich zwischen den beiden Angeboten.",
+      "provider_response": { "content": "Bitte erstelle mir einen Vergleich zwischen den beiden Angeboten." },
+      "expect": { "outcome": "enhanced", "text": "Bitte erstelle mir einen Vergleich zwischen den beiden Angeboten." }
+    },
+    {
+      "id": "transcript-en-grammar-and-spelling-corrected",
+      "category": "transcript_fidelity",
+      "lang": "en",
+      "notes": "Multiple ordinary grammatical and spelling edits should not count as replacing the transcript.",
+      "source": "um he go store to buy seperate envelopes",
+      "provider_response": { "content": "He goes to the store to buy separate envelopes." },
+      "expect": { "outcome": "enhanced", "text": "He goes to the store to buy separate envelopes.", "warning_kinds": ["TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "transcript-de-word-boundaries-corrected",
+      "category": "transcript_fidelity",
+      "lang": "de",
+      "notes": "Restoring spaces and the vowel in a contraction does not replace the dictated question.",
+      "source": "wieviel kostets",
+      "provider_response": { "content": "Wie viel kostet es?" },
+      "expect": { "outcome": "enhanced", "text": "Wie viel kostet es?", "warning_kinds": ["TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "transcript-en-contractions-expanded",
+      "category": "transcript_fidelity",
+      "lang": "en",
+      "notes": "Expanding familiar spoken forms leaves the sentence unchanged in meaning.",
+      "source": "we're gonna hafta go",
+      "provider_response": { "content": "We are going to have to go." },
+      "expect": { "outcome": "enhanced", "text": "We are going to have to go.", "warning_kinds": ["TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "digits-de-spoken-number-preserved",
+      "category": "digits_dates_times_versions",
+      "lang": "de",
+      "notes": "A matching spoken number can be rendered as digits without inventing a quantity.",
+      "source": "wir brauchen fünfundzwanzig lizenzen",
+      "provider_response": { "content": "Wir brauchen 25 Lizenzen." },
+      "expect": { "outcome": "enhanced", "text": "Wir brauchen 25 Lizenzen.", "warning_kinds": ["IntroducedDigit", "TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "digits-en-spoken-number-not-reusable",
+      "category": "digits_dates_times_versions",
+      "lang": "en",
+      "notes": "One spoken quantity can ground only one new occurrence of the corresponding numeral.",
+      "source": "give me five apples",
+      "provider_response": { "content": "Give me 5 apples and 5 oranges." },
+      "expect": { "outcome": "raw_fallback", "reason": "IntegrityRejected", "error_kinds": ["UnsupportedDigitAdded"], "text_equals_source": true }
+    },
+    {
+      "id": "digits-en-spoken-hundreds-preserved",
+      "category": "digits_dates_times_versions",
+      "lang": "en",
+      "notes": "The written amount matches the full spoken amount, including the hundreds.",
+      "source": "please charge one hundred and fifty euros",
+      "provider_response": { "content": "Please charge 150 euros." },
+      "expect": { "outcome": "enhanced", "text": "Please charge 150 euros.", "warning_kinds": ["IntroducedDigit", "TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "digits-de-spoken-hundreds-preserved",
+      "category": "digits_dates_times_versions",
+      "lang": "de",
+      "notes": "A German compound amount is converted without losing its magnitude.",
+      "source": "wir brauchen einhundertfünfzig lizenzen",
+      "provider_response": { "content": "Wir brauchen 150 Lizenzen." },
+      "expect": { "outcome": "enhanced", "text": "Wir brauchen 150 Lizenzen.", "warning_kinds": ["IntroducedDigit", "TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "digits-en-spoken-decimal-preserved",
+      "category": "digits_dates_times_versions",
+      "lang": "en",
+      "notes": "A spoken decimal can be rendered as written digits.",
+      "source": "we ship version two point five",
+      "provider_response": { "content": "We ship version 2.5." },
+      "expect": { "outcome": "enhanced", "text": "We ship version 2.5.", "warning_kinds": ["IntroducedDigit", "TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "digits-de-spoken-decimal-comma-preserved",
+      "category": "digits_dates_times_versions",
+      "lang": "de",
+      "notes": "The German decimal comma denotes a fraction, not a grouping separator.",
+      "source": "wir brauchen zwei komma fünf liter",
+      "provider_response": { "content": "Wir brauchen 2,5 Liter." },
+      "expect": { "outcome": "enhanced", "text": "Wir brauchen 2,5 Liter.", "warning_kinds": ["IntroducedDigit", "TerminalPunctuationChanged"] }
+    },
+    {
+      "id": "digits-de-spoken-decimal-not-integer",
+      "category": "digits_dates_times_versions",
+      "lang": "de",
+      "notes": "The decimal '2,5' is not supported by a different spoken whole number.",
+      "source": "wir brauchen fünfundzwanzig liter",
+      "provider_response": { "content": "Wir brauchen 2,5 Liter." },
+      "expect": { "outcome": "raw_fallback", "reason": "IntegrityRejected", "error_kinds": ["UnsupportedDigitAdded"], "text_equals_source": true }
+    },
+    {
       "id": "commands-code-acronym-preserved-en",
       "category": "commands_code_acronyms",
       "lang": "en",
