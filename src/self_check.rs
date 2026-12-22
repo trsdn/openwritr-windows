@@ -1,9 +1,11 @@
-use crate::{asr, model_manager::ModelManager, paths};
+use crate::{
+    asr, cleanup::FallbackReason, enhance, model_manager::ModelManager, paths, settings::Settings,
+};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::io::Write;
 
-pub fn run() -> Result<()> {
+pub fn run(check_aion: bool) -> Result<()> {
     let runtime_dir = asr::verify_runtime_installation().context("verify native runtime")?;
     ModelManager::verify_embedded_manifest().context("verify model manifest")?;
     let data_dir = verify_writable_data_directory()?;
@@ -19,7 +21,7 @@ pub fn run() -> Result<()> {
         }),
     };
 
-    let report = json!({
+    let mut report = json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "architecture": std::env::consts::ARCH,
@@ -29,8 +31,46 @@ pub fn run() -> Result<()> {
         "whisper_npu_hardware": hardware,
         "autostart": autostart,
     });
+    if check_aion {
+        report["aion_qnn"] = verify_aion_cleanup()?;
+    }
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
+}
+
+fn verify_aion_cleanup() -> Result<serde_json::Value> {
+    use crate::cleanup::EnhanceOutcome;
+
+    let mut settings = Settings::default();
+    settings.enhance.provider = "local_aion".into();
+    settings.enhance.mode = crate::settings::EnhanceMode::Always;
+    for (source, expected) in [
+        (
+            "I can send that to Alex next week uh probably on Tuesday morning",
+            "I can send that to Alex next week, probably on Tuesday morning.",
+        ),
+        (
+            "Wir k\u{f6}nnen das heute nicht liefern",
+            "Wir k\u{f6}nnen das heute nicht liefern.",
+        ),
+    ] {
+        let outcome = enhance::enhance_outcome(source, &settings, || true);
+        anyhow::ensure!(
+            matches!(&outcome, Some(EnhanceOutcome::Enhanced { text, .. }) if text == expected),
+            "Aion QNN did not clean up the synthetic sample: {outcome:?}"
+        );
+    }
+    let oversized = "Please send the status report to Sam. ".repeat(120);
+    let outcome = enhance::enhance_outcome(&oversized, &settings, || true);
+    anyhow::ensure!(
+        outcome
+            == Some(EnhanceOutcome::raw_fallback(
+                &oversized,
+                FallbackReason::LocalContextLimit
+            )),
+        "Aion did not retain the full transcript on context overflow: {outcome:?}"
+    );
+    Ok(json!({ "status": "ok", "provider": "QNN HTP", "synthetic_cases": 3 }))
 }
 
 fn verify_writable_data_directory() -> Result<std::path::PathBuf> {

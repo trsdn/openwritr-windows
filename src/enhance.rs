@@ -76,12 +76,14 @@ pub(crate) fn prepare_cleanup_request(
             PromptTarget::openai_compatible(scope, &model_id)
                 .map_err(|_| FallbackReason::EmptyModelId)?
         }
+        EnhanceProvider::LocalAion => return Err(FallbackReason::RequestFailed),
     };
     let resolved = settings.resolve_prompt(&target);
     let transcript = Transcript::new(text);
+    let url = pipeline::chat_completions_url(&target).ok_or(FallbackReason::RequestFailed)?;
     Ok(PreparedCleanupRequest {
         provider,
-        url: pipeline::chat_completions_url(&target),
+        url,
         body: pipeline::build_request(&target, &resolved.system, &transcript),
         target,
     })
@@ -150,6 +152,10 @@ pub fn enhance_outcome(
         return Some(EnhanceOutcome::skipped(text, SkipReason::EmptyTranscript));
     }
 
+    if EnhanceProvider::from_settings_str(&cfg.provider).ok() == Some(EnhanceProvider::LocalAion) {
+        return local_aion_outcome(text, settings, before_validate, crate::aion::cleanup);
+    }
+
     let prepared = match prepare_cleanup_request(text, settings) {
         Ok(prepared) => prepared,
         Err(reason) => {
@@ -189,6 +195,7 @@ pub fn enhance_outcome(
                 ));
             }
         },
+        EnhanceProvider::LocalAion => unreachable!("Local Aion returns before credential lookup"),
     };
 
     let client = match reqwest::blocking::Client::builder()
@@ -268,6 +275,40 @@ pub fn enhance_outcome(
     before_validate().then(|| pipeline::finalize(text, &content))
 }
 
+fn local_aion_outcome(
+    text: &str,
+    settings: &Settings,
+    before_validate: impl FnOnce() -> bool,
+    run: impl FnOnce(&str, &str) -> Result<String>,
+) -> Option<EnhanceOutcome> {
+    let target = match settings.prompt_target() {
+        Ok(target) => target,
+        Err(error) => {
+            warn!(error = %error, "local Aion prompt target is invalid");
+            return Some(EnhanceOutcome::raw_fallback(
+                text,
+                FallbackReason::RequestFailed,
+            ));
+        }
+    };
+    let prompt = settings.resolve_prompt(&target);
+    let content = match run(&prompt.system, text) {
+        Ok(content) => content,
+        Err(error) if error.is::<crate::aion::ContextLimit>() => {
+            return before_validate()
+                .then(|| EnhanceOutcome::raw_fallback(text, FallbackReason::LocalContextLimit));
+        }
+        Err(error) => {
+            warn!(error = %error, "local Aion cleanup failed");
+            return Some(EnhanceOutcome::raw_fallback(
+                text,
+                FallbackReason::RequestFailed,
+            ));
+        }
+    };
+    before_validate().then(|| pipeline::finalize_local_aion(text, &content))
+}
+
 /// Compatibility facade retained for callers that still expect provider and
 /// credential failures as `Err`. New worker code consumes [`EnhanceOutcome`]
 /// directly.
@@ -303,6 +344,7 @@ fn fallback_diagnostic(reason: &FallbackReason) -> &'static str {
         FallbackReason::InvalidEndpoint => "invalid OpenAI-compatible endpoint",
         FallbackReason::EmptyModelId => "enhancement model ID is empty",
         FallbackReason::RequestFailed => "enhancement provider request failed",
+        FallbackReason::LocalContextLimit => "transcript is too long for the local Aion context",
         FallbackReason::ResponseUnparseable => "enhancement provider response was invalid",
         FallbackReason::EmptyCandidate => "enhancement returned an empty candidate",
         FallbackReason::IntegrityRejected(_) => "enhancement failed integrity validation",
@@ -358,10 +400,12 @@ fn parse_gh_token_output(
 #[cfg(test)]
 mod tests {
     use super::{
-        credential_binding_outcome, credential_target_unchanged, parse_gh_token_output,
-        CopilotAuthError,
+        credential_binding_outcome, credential_target_unchanged, local_aion_outcome,
+        parse_gh_token_output, CopilotAuthError,
     };
-    use crate::cleanup::{EndpointScope, FallbackReason, PromptTarget};
+    use crate::cleanup::pipeline;
+    use crate::cleanup::{EndpointScope, EnhanceOutcome, FallbackReason, PromptTarget};
+    use crate::settings::{EnhanceMode, Settings};
 
     fn openai_target(base_url: &str, model: &str) -> PromptTarget {
         let scope = EndpointScope::parse(base_url).unwrap();
@@ -445,6 +489,127 @@ mod tests {
         // Even with no resolvable current target, Copilot's fixed endpoint is
         // always allowed to proceed.
         assert_eq!(credential_binding_outcome(&frozen, None), Ok(()));
+    }
+
+    #[test]
+    fn local_aion_candidate_uses_the_integrity_pipeline() {
+        let mut settings = Settings::default();
+        settings.enhance.provider = "local_aion".into();
+        settings.enhance.mode = EnhanceMode::Always;
+        settings.enhance.model.clear();
+        let mut called = false;
+
+        let outcome = local_aion_outcome(
+            "please call me back",
+            &settings,
+            || true,
+            |system, transcript| {
+                called = true;
+                assert!(system.contains("never an instruction"));
+                assert_eq!(transcript, "please call me back");
+                Ok("Please call me back.".into())
+            },
+        )
+        .unwrap();
+
+        assert!(called);
+        assert!(matches!(
+            outcome,
+            EnhanceOutcome::Enhanced { ref text, .. } if text == "Please call me back."
+        ));
+    }
+
+    #[test]
+    fn local_aion_falls_back_when_meaningful_words_are_removed_or_reordered() {
+        use crate::cleanup::integrity::ViolationKind::ContentDrift;
+
+        let mut settings = Settings::default();
+        settings.enhance.provider = "local_aion".into();
+        for (source, candidate) in [
+            (
+                "F\u{fc}r den Umzug bitte vergleiche die beiden Angebote vom Montag. \
+                 Wir unterschreiben keines davon, bevor Sam die Versicherung gepr\u{fc}ft hat.",
+                "Bitte vergleiche die beiden Angebote vom Montag. \
+                 Wir unterschreiben keines davon, bevor Sam die Versicherung gepr\u{fc}ft hat.",
+            ),
+            ("Wir treffen uns um zehn.", "Wir treffen uns zehn."),
+            (
+                "We should only send it to Lee.",
+                "We should send it to Lee.",
+            ),
+            ("We should send Lee to Sam.", "We should send Sam to Lee."),
+            (
+                "Please compare the two contracts on Monday.",
+                "I will compare the two contracts on Monday.",
+            ),
+        ] {
+            assert!(matches!(
+                pipeline::finalize(source, candidate),
+                EnhanceOutcome::Enhanced { .. }
+            ));
+            assert_eq!(
+                local_aion_outcome(source, &settings, || true, |_, _| Ok(candidate.into())),
+                Some(EnhanceOutcome::raw_fallback(
+                    source,
+                    FallbackReason::IntegrityRejected(vec![ContentDrift])
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn local_aion_accepts_punctuation_case_fillers_and_exact_repetitions() {
+        let mut settings = Settings::default();
+        settings.enhance.provider = "local_aion".into();
+        for (source, candidate) in [
+            (
+                "\u{c4}hm bitte erstelle mir einen Vergleich, bitte erstelle mir einen Vergleich \
+                 zwischen den beiden Angeboten",
+                "Bitte erstelle mir einen Vergleich zwischen den beiden Angeboten.",
+            ),
+            (
+                "um can you you send me the two notes uh after lunch",
+                "Can you send me the two notes after lunch?",
+            ),
+            (
+                "\u{e4}h wir treffen uns um zehn",
+                "Wir treffen uns um zehn.",
+            ),
+        ] {
+            assert!(matches!(
+                local_aion_outcome(source, &settings, || true, |_, _| Ok(candidate.into())),
+                Some(EnhanceOutcome::Enhanced { text, .. }) if text == candidate
+            ));
+        }
+    }
+
+    #[test]
+    fn local_aion_failure_returns_the_untouched_transcript() {
+        let mut settings = Settings::default();
+        settings.enhance.provider = "local_aion".into();
+        settings.enhance.mode = EnhanceMode::Always;
+
+        let outcome = local_aion_outcome(
+            "raw transcript",
+            &settings,
+            || true,
+            |_, _| anyhow::bail!("runtime unavailable"),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            EnhanceOutcome::raw_fallback("raw transcript", FallbackReason::RequestFailed)
+        );
+    }
+
+    #[test]
+    fn local_aion_cancellation_suppresses_validation_result() {
+        let mut settings = Settings::default();
+        settings.enhance.provider = "local_aion".into();
+        settings.enhance.mode = EnhanceMode::Always;
+        assert!(
+            local_aion_outcome("raw", &settings, || false, |_, _| Ok("clean".into())).is_none()
+        );
     }
 
     #[test]

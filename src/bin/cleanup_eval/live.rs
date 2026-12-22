@@ -88,6 +88,7 @@ pub enum LiveSetupError {
     GithubCliUnavailable,
     GithubCliNotAuthenticated,
     HttpClientBuildFailed(String),
+    LocalProviderUnsupported,
 }
 
 impl std::fmt::Display for LiveSetupError {
@@ -106,6 +107,9 @@ impl std::fmt::Display for LiveSetupError {
             }
             LiveSetupError::HttpClientBuildFailed(msg) => {
                 write!(f, "failed to build HTTP client: {msg}")
+            }
+            LiveSetupError::LocalProviderUnsupported => {
+                write!(f, "live HTTP evaluation does not support local providers")
             }
         }
     }
@@ -150,6 +154,7 @@ fn resolve(input: &LiveConfigInput) -> Result<Resolved, LiveSetupError> {
                 credential_source: "Windows Credential Manager",
             })
         }
+        EnhanceProvider::LocalAion => Err(LiveSetupError::LocalProviderUnsupported),
     }
 }
 
@@ -215,7 +220,8 @@ pub fn run_live(
             &resolved_prompt.system,
             &transcript,
         );
-        let url = cleanup::pipeline::chat_completions_url(&resolved.target);
+        let url = cleanup::pipeline::chat_completions_url(&resolved.target)
+            .ok_or(LiveSetupError::LocalProviderUnsupported)?;
 
         let started = Instant::now();
         let mut request = client.post(&url).bearer_auth(&resolved.token).json(&body);

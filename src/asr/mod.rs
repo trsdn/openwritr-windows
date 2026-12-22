@@ -10,7 +10,7 @@ use std::path::PathBuf;
 mod hardware;
 mod ort_helpers;
 mod parakeet;
-mod qnn_ffi;
+pub(crate) mod qnn_ffi;
 mod resample;
 mod tdt;
 mod tokenizer;

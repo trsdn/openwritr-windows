@@ -746,6 +746,12 @@ fn confident_language(text: &str) -> Option<Language> {
     }
 }
 
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub(crate) fn aion_prefers_german(text: &str) -> bool {
+    let (english, german) = language_scores(text);
+    german > english
+}
+
 fn substantially_rewritten(source: &str, candidate: &str) -> bool {
     let source = source.to_lowercase();
     let candidate = candidate.to_lowercase();
@@ -863,6 +869,33 @@ fn word_tokens(text: &str) -> Vec<&str> {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .collect()
+}
+
+pub(crate) fn same_aion_wording(source: &str, candidate: &str) -> bool {
+    let english = confident_language(source) == Some(Language::English);
+    let source = source.to_lowercase();
+    let candidate = candidate.to_lowercase();
+    aion_words(&source, english) == aion_words(&candidate, english)
+}
+
+fn aion_words(text: &str, english: bool) -> Vec<&str> {
+    let mut words = Vec::new();
+    for word in word_tokens(text) {
+        // "um" is also a German preposition; never discard it without
+        // affirmative evidence that the source is English.
+        if FILLERS.contains(&word) && (word != "um" || english) {
+            continue;
+        }
+        words.push(word);
+        // Collapse exact adjacent copies, including repeated false starts.
+        let n = words.len();
+        if let Some(width) =
+            (1..=12.min(n / 2)).find(|&width| words[n - 2 * width..n - width] == words[n - width..])
+        {
+            words.truncate(n - width);
+        }
+    }
+    words
 }
 
 #[cfg(test)]

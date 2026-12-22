@@ -29,6 +29,7 @@ pub const PARAKEET_URL: &str = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-
 pub const PARAKEET_ONNX_URL: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx";
 pub const PARAKEET_NPU_URL: &str = "https://huggingface.co/trsdn/parakeet-tdt-0.6b-v3-htp-int8-8s";
 pub const WHISPER_QNN_URL: &str = "https://huggingface.co/qualcomm/Whisper-Large-V3-Turbo";
+pub const AION_URL: &str = "https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B";
 pub const ONNX_RUNTIME_URL: &str = "https://github.com/microsoft/onnxruntime";
 pub const QUALCOMM_AI_HUB_URL: &str = "https://aihub.qualcomm.com/";
 
@@ -96,6 +97,11 @@ pub const CREDITS: &[Credit] = &[
         name: "Whisper Large v3 Turbo QNN assets",
         attribution: "Qualcomm · Apache-2.0 / BSD-3-Clause",
         url: WHISPER_QNN_URL,
+    },
+    Credit {
+        name: "Aion 1.0 Instruct (Qualcomm QNN)",
+        attribution: "Microsoft Aion Instruct · MIT",
+        url: AION_URL,
     },
     Credit {
         name: "ONNX Runtime",

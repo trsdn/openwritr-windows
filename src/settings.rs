@@ -307,6 +307,10 @@ fn parse_prompt_override_entry(entry: &Value) -> Result<(PromptTarget, String), 
             let endpoint = EndpointScope::parse(endpoint).map_err(|_| ())?;
             PromptTarget::openai_compatible(endpoint, model_id)
         }
+        EnhanceProvider::LocalAion if model_id == cleanup::LOCAL_AION_MODEL_ID => {
+            Ok(PromptTarget::local_aion())
+        }
+        EnhanceProvider::LocalAion => Err(PromptTargetError::EmptyModelId),
     }
     .map_err(|_: PromptTargetError| ())?;
     Ok((target, prompt))
@@ -323,6 +327,11 @@ fn prompt_override_entry(target: &PromptTarget, prompt: &str) -> Value {
             "provider": EnhanceProvider::OpenAiCompatible.as_str(),
             "endpoint": endpoint.base_url(),
             "model_id": model_id,
+            "prompt": prompt,
+        }),
+        PromptTarget::LocalAion => json!({
+            "provider": EnhanceProvider::LocalAion.as_str(),
+            "model_id": cleanup::LOCAL_AION_MODEL_ID,
             "prompt": prompt,
         }),
     }
@@ -496,7 +505,7 @@ impl Settings {
         if !self.enhance.mode.is_enabled() {
             return Ok(());
         }
-        if self.enhance.model.trim().is_empty() {
+        if provider != EnhanceProvider::LocalAion && self.enhance.model.trim().is_empty() {
             return Err(SettingsError::Validation(
                 "enhancement model ID must not be empty".into(),
             ));
@@ -526,6 +535,7 @@ impl Settings {
                 })?;
                 PromptTarget::openai_compatible(endpoint, &self.enhance.model)
             }
+            EnhanceProvider::LocalAion => Ok(PromptTarget::local_aion()),
         }
         .map_err(|error| SettingsError::Validation(error.to_string()))
     }
@@ -1069,6 +1079,7 @@ mod tests {
                     "prompt": "  custom cleanup prompt  "
                 }]
             }
+
         });
         let settings: Settings = serde_json::from_value(document).unwrap();
         let target = PromptTarget::openai_compatible(
@@ -1089,6 +1100,35 @@ mod tests {
                 "custom cleanup prompt\n\n{}",
                 cleanup::prompt::TRANSCRIPT_ONLY_POLICY
             )
+        );
+    }
+
+    #[test]
+    fn local_aion_prompt_override_round_trips_with_a_fixed_model_identity() {
+        let target = PromptTarget::local_aion();
+        let mut overrides = PromptOverridesDocument::default();
+        overrides.set(target.clone(), "Return the cleaned transcript.".into());
+
+        let serialized = serde_json::to_value(&overrides).unwrap();
+        let entry = &serialized["entries"][0];
+        assert_eq!(entry["provider"], "local_aion");
+        assert_eq!(entry["model_id"], cleanup::LOCAL_AION_MODEL_ID);
+        let parsed: PromptOverridesDocument = serde_json::from_value(serialized).unwrap();
+        assert_eq!(parsed.get(&target), Some("Return the cleaned transcript."));
+    }
+
+    #[test]
+    fn local_aion_does_not_require_a_cloud_model_id_or_endpoint() {
+        let mut settings = Settings::default();
+        settings.enhance.mode = EnhanceMode::Always;
+        settings.enhance.provider = "local_aion".into();
+        settings.enhance.model.clear();
+        settings.enhance.base_url.clear();
+
+        assert!(settings.validate_enhancement().is_ok());
+        assert_eq!(
+            settings.prompt_target().unwrap(),
+            PromptTarget::local_aion()
         );
     }
 

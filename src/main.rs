@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod about;
+mod aion;
 mod app;
 mod asr;
 mod audio;
@@ -32,8 +33,12 @@ use tracing_subscriber::EnvFilter;
 
 fn main() -> Result<()> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if is_aion_helper_mode(arguments.iter()) {
+        return aion::run_helper();
+    }
     if is_self_check_mode(arguments.iter()) {
-        return self_check::run();
+        let aion = arguments.iter().any(|arg| arg == OsStr::new("--aion"));
+        return self_check::run(aion);
     }
     let settings_mode = is_settings_mode(arguments.iter());
     let about_mode = is_about_mode(arguments.iter());
@@ -88,6 +93,13 @@ fn main() -> Result<()> {
 fn is_settings_mode<T: AsRef<OsStr>>(args: impl IntoIterator<Item = T>) -> bool {
     args.into_iter()
         .any(|arg| arg.as_ref().eq_ignore_ascii_case(OsStr::new("--settings")))
+}
+
+fn is_aion_helper_mode<T: AsRef<OsStr>>(args: impl IntoIterator<Item = T>) -> bool {
+    args.into_iter().any(|arg| {
+        arg.as_ref()
+            .eq_ignore_ascii_case(OsStr::new("--aion-helper"))
+    })
 }
 
 fn is_about_mode<T: AsRef<OsStr>>(args: impl IntoIterator<Item = T>) -> bool {

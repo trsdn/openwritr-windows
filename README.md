@@ -11,7 +11,8 @@ Push-to-talk voice-to-text for Windows. Local transcription uses **NVIDIA
 Parakeet TDT 0.6B v3** on CPU or Qualcomm Hexagon NPU, plus native
 **Whisper Large v3 Turbo** on the Snapdragon X Elite NPU.
 Optional LLM cleanup via **GitHub Copilot** (Claude Haiku 4.5, GPT-5 Mini,
-GPT-4.1) or any OpenAI-compatible endpoint.
+GPT-4.1), any OpenAI-compatible endpoint, or local **Aion Instruct** on the
+Snapdragon NPU.
 
 **[Microsoft Store](https://apps.microsoft.com/detail/9MSQWR701P2Q)** · **[Website](https://trsdn.github.io/openwritr-windows/)** · **[Releases](https://github.com/trsdn/openwritr-windows/releases)** · **[NPU model on HF](https://huggingface.co/trsdn/parakeet-tdt-0.6b-v3-htp-int8-8s)** · **[macOS sibling](https://github.com/trsdn/OpenWritr)**
 
@@ -72,7 +73,10 @@ The default engine is Parakeet CPU. Its verified model files are fetched on
 first use into `%LOCALAPPDATA%\OpenWritr\models\` (~670 MB). Selecting an NPU
 engine downloads its own pinned assets with visible progress and verification:
 Parakeet NPU adds ~650 MB; Whisper NPU downloads a ~2.0 GB archive and uses
-about 2.2 GB after extraction.
+about 2.2 GB after extraction. Local Aion downloads the pinned
+[Qualcomm AI Hub prefill and decoder](https://huggingface.co/trsdn/aion-1.0-instruct-2.3b-qnn-w8a16-512)
+and their separate QNN plug-in on first use (~6.4 GB).
+No Windows AI preview or GenieX installation is needed.
 
 ## Usage
 
@@ -119,6 +123,10 @@ Tray icon → right-click → **Settings**. All fields:
   press. In **Always** mode, additional Shift bypasses cleanup while held. The
   model picker provides advisory presets while preserving
   arbitrary provider-specific model or deployment IDs and legacy settings.
+  **Local Aion** runs on the Snapdragon X Elite NPU with no cleanup API
+  requests. It only changes casing, punctuation, hesitations and exact
+  repetitions. Changed wording or an input that does not fit the 512-token
+  export returns the full original transcript.
   GitHub mode checks that `gh` is installed and authenticated. OpenAI-compatible
   mode requires a valid base URL, model ID, and API key. API keys are stored in
   Windows Credential Manager, not in the settings file. Cleanup prompts can be
@@ -165,7 +173,8 @@ openwritr-windows/
 │   │   ├── whisper_mel.rs   128-bin Whisper log-mel frontend
 │   │   ├── whisper_decoder.rs  QNN encoder/decoder and KV-cache loop
 │   │   └── qnn_ffi.rs       reusable typed QNN C-API sessions
-│   ├── enhance.rs           Copilot / OpenAI cleanup pass
+│   ├── enhance.rs           local Aion / Copilot / OpenAI cleanup pass
+│   ├── aion.rs              isolated Qualcomm QNN helper process
 │   ├── sounds.rs            G3/E3 tone synth (start/stop pings)
 │   └── bin/
 │       ├── package.rs       distributable-zip builder
