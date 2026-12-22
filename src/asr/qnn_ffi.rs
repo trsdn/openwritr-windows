@@ -346,6 +346,42 @@ impl QnnSession {
         contract: SessionContract,
         provider_lease: QnnProviderLease,
     ) -> Result<Self> {
+        Self::load_session(
+            env_ptr,
+            qnn_npu_devices,
+            model_path,
+            contract,
+            provider_lease,
+            false,
+        )
+    }
+
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    pub fn load_htp_only(
+        env_ptr: *const sys::OrtEnv,
+        qnn_npu_devices: &[*const sys::OrtEpDevice],
+        model_path: &Path,
+        contract: SessionContract,
+        provider_lease: QnnProviderLease,
+    ) -> Result<Self> {
+        Self::load_session(
+            env_ptr,
+            qnn_npu_devices,
+            model_path,
+            contract,
+            provider_lease,
+            true,
+        )
+    }
+
+    fn load_session(
+        env_ptr: *const sys::OrtEnv,
+        qnn_npu_devices: &[*const sys::OrtEpDevice],
+        model_path: &Path,
+        contract: SessionContract,
+        provider_lease: QnnProviderLease,
+        htp_only: bool,
+    ) -> Result<Self> {
         if qnn_npu_devices.is_empty() {
             bail!("no QNN NPU device was provided");
         }
@@ -368,10 +404,25 @@ impl QnnSession {
             "SetSessionGraphOptimizationLevel",
         )?;
 
-        let performance_key = CString::new("htp_performance_mode")?;
-        let performance_value = CString::new("burst")?;
-        let keys = [performance_key.as_ptr()];
-        let values = [performance_value.as_ptr()];
+        let keys = [
+            c"htp_performance_mode".as_ptr(),
+            c"backend_type".as_ptr(),
+            c"enable_htp_fp16_precision".as_ptr(),
+        ];
+        let values = [c"burst".as_ptr(), c"htp".as_ptr(), c"1".as_ptr()];
+        if htp_only {
+            check(
+                api,
+                unsafe {
+                    (api.AddSessionConfigEntry)(
+                        session_options.as_ptr(),
+                        c"session.disable_cpu_ep_fallback".as_ptr(),
+                        c"1".as_ptr(),
+                    )
+                },
+                "disable CPU EP fallback",
+            )?;
+        }
         check(
             api,
             unsafe {
@@ -382,7 +433,7 @@ impl QnnSession {
                     qnn_npu_devices.len(),
                     keys.as_ptr(),
                     values.as_ptr(),
-                    1,
+                    if htp_only { keys.len() } else { 1 },
                 )
             },
             "SessionOptionsAppendExecutionProvider_V2",
@@ -1014,6 +1065,26 @@ pub fn acquire_qnn_provider(qnn_dll: &Path) -> Result<QnnProviderLease> {
         .parent()
         .ok_or_else(|| anyhow!("QNN provider path has no parent: {}", qnn_dll.display()))?;
     verify_runtime_contract(runtime_dir)?;
+    register_qnn_provider(qnn_dll, runtime_dir, EXPECTED_QNN_PACKAGE, EXPECTED_QAIRT)
+}
+
+/// Only used in the isolated Aion helper, after model-manager hash verification.
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub fn acquire_aion_qnn_provider(runtime_dir: &Path) -> Result<QnnProviderLease> {
+    register_qnn_provider(
+        &runtime_dir.join("onnxruntime_providers_qnn.dll"),
+        runtime_dir,
+        "2.9.0",
+        "2.53",
+    )
+}
+
+fn register_qnn_provider(
+    qnn_dll: &Path,
+    runtime_dir: &Path,
+    qnn_package: &str,
+    qairt: &str,
+) -> Result<QnnProviderLease> {
     preload_qnn_runtime(runtime_dir)?;
     let mut state = QNN_PROVIDER.lock();
     let was_registered = state.registered;
@@ -1033,8 +1104,8 @@ pub fn acquire_qnn_provider(qnn_dll: &Path) -> Result<QnnProviderLease> {
             provider = %qnn_dll.display(),
             ort_crate = EXPECTED_ORT_CRATE,
             ort_native = EXPECTED_ORT_NATIVE,
-            qnn_package = EXPECTED_QNN_PACKAGE,
-            qairt = EXPECTED_QAIRT,
+            qnn_package,
+            qairt,
             ort_build = ort::info(),
             "QNN execution provider registered with pinned runtime"
         );

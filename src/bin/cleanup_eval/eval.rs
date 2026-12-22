@@ -88,6 +88,7 @@ fn fallback_reason_parts(reason: &cleanup::FallbackReason) -> (String, Vec<Strin
         FallbackReason::InvalidEndpoint => ("InvalidEndpoint".to_string(), vec![]),
         FallbackReason::EmptyModelId => ("EmptyModelId".to_string(), vec![]),
         FallbackReason::RequestFailed => ("RequestFailed".to_string(), vec![]),
+        FallbackReason::LocalContextLimit => ("LocalContextLimit".to_string(), vec![]),
         FallbackReason::ResponseUnparseable => ("ResponseUnparseable".to_string(), vec![]),
         FallbackReason::EmptyCandidate => ("EmptyCandidate".to_string(), vec![]),
         FallbackReason::ValidatorError => ("ValidatorError".to_string(), vec![]),

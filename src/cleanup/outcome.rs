@@ -39,6 +39,8 @@ pub enum FallbackReason {
     EmptyModelId,
     /// The HTTP request failed or returned a non-success status.
     RequestFailed,
+    /// The entire input and reply budget do not fit the local model.
+    LocalContextLimit,
     /// The response could not be parsed into candidate text.
     ResponseUnparseable,
     /// The model produced empty output for a meaningful transcript.

@@ -2,7 +2,7 @@
 
 use crate::about;
 use crate::autostart::{self, AutostartBackend, AutostartState};
-use crate::cleanup::{catalog, PromptSource, PromptTarget};
+use crate::cleanup::{catalog, PromptSource, PromptTarget, LOCAL_AION_MODEL_ID};
 use crate::credentials::{store_verified, CredentialStore, WindowsCredentialStore};
 use crate::diagnostics;
 use crate::enhance::{self, CopilotReadiness};
@@ -817,7 +817,7 @@ impl SettingsApp {
             ui.label("When should OpenWritr improve punctuation and wording?");
             info_button(
                 ui,
-                "Enhancement sends recognized transcript text, never recorded audio, to the selected provider.",
+                "Cleanup uses recognized transcript text, never audio. Cloud providers receive the text; Local Aion runs on this PC.",
             );
         });
         let before_mode = self.settings.enhance.mode;
@@ -881,7 +881,7 @@ impl SettingsApp {
             ui.label("Provider");
             info_button(
                 ui,
-                "Only recognized transcript text is sent to the provider. Recorded audio stays on this PC.",
+                "Cloud providers receive only recognized transcript text. Local Aion keeps cleanup on this PC; recorded audio is never sent.",
             );
         });
         let before_provider = self.settings.enhance.provider.clone();
@@ -896,6 +896,19 @@ impl SettingsApp {
                 "openai_compatible".into(),
                 "OpenAI-compatible API",
             );
+            let aion_supported = self
+                .engine_states
+                .get("whisper_npu")
+                .and_then(|state| state.support.as_ref().ok())
+                .map(|support| support.is_supported())
+                .unwrap_or(false);
+            ui.add_enabled_ui(aion_supported, |ui| {
+                ui.radio_value(
+                    &mut self.settings.enhance.provider,
+                    "local_aion".into(),
+                    "Local Aion - Snapdragon NPU",
+                )
+            });
         });
         if before_provider != self.settings.enhance.provider {
             if self.settings.enhance.provider != "openai_compatible" {
@@ -910,6 +923,7 @@ impl SettingsApp {
         match self.settings.enhance.provider.as_str() {
             "github_copilot" => self.render_github_copilot(ui),
             "openai_compatible" => self.render_openai_compatible(ui),
+            "local_aion" => self.render_local_aion(ui),
             _ => inline_error(ui, "Select a supported enhancement provider."),
         }
         self.render_prompt_editor(ui);
@@ -1075,6 +1089,60 @@ impl SettingsApp {
                 }
                 self.dirty = true;
             }
+        }
+    }
+
+    fn render_local_aion(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("Model: {LOCAL_AION_MODEL_ID}"));
+        ui.label(
+            egui::RichText::new(
+                "Runs locally on the Snapdragon X Elite NPU. The model and runtime download on first use; recognized text stays on this PC. Longer inputs that do not fit are kept unchanged.",
+            )
+            .small()
+            .color(secondary_text()),
+        );
+        match crate::asr::engine_support("whisper_npu") {
+            Ok(support) if support.is_supported() => {
+                if let Some(detail) = support.detail() {
+                    status_label(
+                        ui,
+                        &format!("Snapdragon NPU available: {detail}"),
+                        status_green(),
+                    );
+                } else {
+                    status_label(ui, "Snapdragon NPU available.", status_green());
+                }
+            }
+            Ok(support) => status_label(
+                ui,
+                &format!(
+                    "Unavailable: {}",
+                    support.reason().unwrap_or("unsupported hardware")
+                ),
+                warning_color(),
+            ),
+            Err(error) => inline_error(ui, format!("Could not detect NPU support: {error}")),
+        }
+        match ModelManager::inspect(crate::aion::MODEL_ID) {
+            Ok(info) => {
+                let cache = match info.cache_state {
+                    ModelCacheState::Missing => "Not downloaded",
+                    ModelCacheState::Installed => "Installed",
+                    ModelCacheState::Incomplete => "Incomplete; repaired on first use",
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{cache}. First-use download: {}.",
+                        format_bytes(info.download_bytes)
+                    ))
+                    .small()
+                    .color(secondary_text()),
+                );
+            }
+            Err(error) => inline_error(
+                ui,
+                format!("Could not inspect the Aion model cache: {error}"),
+            ),
         }
     }
 

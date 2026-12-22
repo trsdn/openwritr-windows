@@ -215,6 +215,30 @@ impl ModelManager {
         inspect_model_at(&paths::models_dir(), model_id)
     }
 
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    pub(crate) fn verify_cached_archive(model_id: &str) -> Result<PathBuf, ModelError> {
+        let manifest = parse_embedded_manifest()?;
+        let model = manifest
+            .models
+            .iter()
+            .find(|model| model.id == model_id)
+            .ok_or_else(|| anyhow!("unknown model {model_id}"))?;
+        let archive = model
+            .archive
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing archive for {model_id}"))?;
+        let directory = paths::models_dir().join(&model.local_dir);
+        verify_files(
+            &directory,
+            archive
+                .files
+                .iter()
+                .map(|file| (file.path.as_str(), file.bytes, file.sha256.as_str())),
+            &CancellationToken::default(),
+        )?;
+        Ok(directory)
+    }
+
     pub fn ensure<F>(
         &self,
         model_id: &str,
@@ -748,7 +772,15 @@ fn validate_directory(
     directory: &Path,
     cancellation: &CancellationToken,
 ) -> Result<(), ModelError> {
-    for (relative, expected_bytes, expected_sha256) in expected_files(model) {
+    verify_files(directory, expected_files(model), cancellation)
+}
+
+fn verify_files<'a>(
+    directory: &Path,
+    files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+    cancellation: &CancellationToken,
+) -> Result<(), ModelError> {
+    for (relative, expected_bytes, expected_sha256) in files {
         check_cancelled(cancellation)?;
         let path = directory.join(relative);
         let metadata = path

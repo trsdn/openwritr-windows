@@ -175,6 +175,129 @@
           "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
         }
       ]
+    },
+    {
+      "id": "aion_qnn",
+      "version": "jprzzdv75-jp4zz4l1g+qnn-2.9.0",
+      "local_dir": "aion-1.0-instruct-2.3b-qnn-w8a16-512",
+      "architecture": "aarch64",
+      "archive": {
+        "url": "https://github.com/onnxruntime/onnxruntime-qnn/releases/download/v2.9.0/onnxruntime-qnn-2.9.0-win-arm64.zip",
+        "bytes": 65471021,
+        "sha256": "c70408d4334c453a2660134a1be492ba827581ad7a3edba7a14cadbe82c0c728",
+        "files": [
+          {
+            "archive_path": "onnxruntime_providers_qnn.dll",
+            "path": "qnn/onnxruntime_providers_qnn.dll",
+            "bytes": 4267216,
+            "sha256": "a697cd464ce0a1b49dd70c33c2b4166b70c6514f4cebbc8d31f181f5f2701cc0"
+          },
+          {
+            "archive_path": "QnnHtp.dll",
+            "path": "qnn/QnnHtp.dll",
+            "bytes": 4684496,
+            "sha256": "93e6d8419f5ab63ec4f8baaf9c132177266cf1ff8d8e44de1811f129da1e0cbe"
+          },
+          {
+            "archive_path": "QnnHtpPrepare.dll",
+            "path": "qnn/QnnHtpPrepare.dll",
+            "bytes": 95739600,
+            "sha256": "67a1335e88425ab519fa9dacebb1641e13739f57b51bb21484ac5170923a4f6e"
+          },
+          {
+            "archive_path": "QnnHtpNetRunExtensions.dll",
+            "path": "qnn/QnnHtpNetRunExtensions.dll",
+            "bytes": 1035472,
+            "sha256": "a47d94fe095a7dd3c10dd07eb78970d7140db0e07ce620deb662f4f696b630f9"
+          },
+          {
+            "archive_path": "QnnHtpV73Stub.dll",
+            "path": "qnn/QnnHtpV73Stub.dll",
+            "bytes": 602832,
+            "sha256": "413bff924ddbde2b3baa24651ecc19c720043d7ab4246f7227979b27bde26b94"
+          },
+          {
+            "archive_path": "libQnnHtpV73Skel.so",
+            "path": "qnn/libQnnHtpV73Skel.so",
+            "bytes": 13813000,
+            "sha256": "a8f9c7c51721ab9f1479f99108c33e3fd04ffd09a3e3ad5c8fea665ff19bd7cc"
+          },
+          {
+            "archive_path": "libqnnhtpv73.cat",
+            "path": "qnn/libqnnhtpv73.cat",
+            "bytes": 12213,
+            "sha256": "cbf2f3d2584853e79e93fe9193e8fe7cca559d955f58dc85ffb551cdb464d5c5"
+          },
+          {
+            "archive_path": "QnnSystem.dll",
+            "path": "qnn/QnnSystem.dll",
+            "bytes": 3790544,
+            "sha256": "4518df21320a8cfa2a37059ca52567b79a9bfbbb08a65d1ab08b40ae288fe058"
+          },
+          {
+            "archive_path": "LICENSE",
+            "path": "qnn/LICENSE",
+            "bytes": 1140,
+            "sha256": "f11e754f932564a0d8a9ad2c233bf671253dde137d3e2ef3082448bbe83e1764"
+          },
+          {
+            "archive_path": "ThirdPartyNotices.txt",
+            "path": "qnn/ThirdPartyNotices.txt",
+            "bytes": 69810,
+            "sha256": "d039f057d20690116daa1fc65165cd0221ee168208d770062a84c1b4d579abb1"
+          },
+          {
+            "archive_path": "Privacy.md",
+            "path": "qnn/Privacy.md",
+            "bytes": 2469,
+            "sha256": "9a15f9fd9d4c7b6dfc35f237f461863f84f8f73cf6189e330818a674d3828871"
+          },
+          {
+            "archive_path": "Qualcomm_LICENSE.pdf",
+            "path": "qnn/Qualcomm_LICENSE.pdf",
+            "bytes": 147577,
+            "sha256": "ec1dccfdcba5c6e64126e84199b8362bf4999107bfa567ebe831dbb4c461692b"
+          }
+        ]
+      },
+      "files": [
+        {
+          "path": "prefill/model.onnx",
+          "url": "https://huggingface.co/trsdn/aion-1.0-instruct-2.3b-qnn-w8a16-512/resolve/0c60b93b99fe31f5e0d67fb07928560fea4bfb42/prefill/model.onnx",
+          "bytes": 5458,
+          "sha256": "e140807fedb6b859bd178990a958b07ac662f881b6f48d0114b84863838705c5"
+        },
+        {
+          "path": "prefill/model.bin",
+          "url": "https://huggingface.co/trsdn/aion-1.0-instruct-2.3b-qnn-w8a16-512/resolve/0c60b93b99fe31f5e0d67fb07928560fea4bfb42/prefill/model.bin",
+          "bytes": 3155746816,
+          "sha256": "b33ed230ee3c6af6b2f698b01f35da6616f6271087e4b4244a6f33e41e093fc8"
+        },
+        {
+          "path": "decode/model.onnx",
+          "url": "https://huggingface.co/trsdn/aion-1.0-instruct-2.3b-qnn-w8a16-512/resolve/0c60b93b99fe31f5e0d67fb07928560fea4bfb42/decode/model.onnx",
+          "bytes": 11543,
+          "sha256": "bfae3d80af9f8fff377718ea613c64ee86c85f7355075964282f1adc35619a0a"
+        },
+        {
+          "path": "decode/model.bin",
+          "url": "https://huggingface.co/trsdn/aion-1.0-instruct-2.3b-qnn-w8a16-512/resolve/0c60b93b99fe31f5e0d67fb07928560fea4bfb42/decode/model.bin",
+          "bytes": 3135389696,
+          "sha256": "5c7c24ffd5b199c83364a74dc4ac2c2945e766afe53ba57f53ff51384c17b0ef"
+        },
+        {
+          "path": "tokenizer.json",
+          "url": "https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B/resolve/f0323e118c5b811e53e48601a887d40d00e4acf9/tokenizer.json",
+          "bytes": 15524476,
+          "sha256": "7ea8bdf68c3e7549a3fb4342523288ce628f6ab56a618f9a4dfb234a0b4d46a8"
+        },
+        {
+          "path": "LICENSE",
+          "url": "https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B/resolve/f0323e118c5b811e53e48601a887d40d00e4acf9/LICENSE",
+          "bytes": 1074,
+          "sha256": "7df20dcdf9197e9945c14858d41c60f11b52b93e5b69e2b63416b874d598d322"
+        }
+      ]
     }
   ]
 }

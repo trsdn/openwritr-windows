@@ -37,10 +37,11 @@ pub fn effective_model_id(configured: &str) -> String {
 }
 
 /// The chat-completions URL for a target.
-pub fn chat_completions_url(target: &PromptTarget) -> String {
+pub fn chat_completions_url(target: &PromptTarget) -> Option<String> {
     match target {
-        PromptTarget::GithubCopilot { .. } => COPILOT_CHAT_COMPLETIONS_URL.to_string(),
-        PromptTarget::OpenAiCompatible { endpoint, .. } => endpoint.join("/chat/completions"),
+        PromptTarget::GithubCopilot { .. } => Some(COPILOT_CHAT_COMPLETIONS_URL.to_string()),
+        PromptTarget::OpenAiCompatible { endpoint, .. } => Some(endpoint.join("/chat/completions")),
+        PromptTarget::LocalAion => None,
     }
 }
 
@@ -97,6 +98,20 @@ pub fn finalize(source: &str, raw_content: &str) -> EnhanceOutcome {
     }
 }
 
+pub fn finalize_local_aion(source: &str, raw_content: &str) -> EnhanceOutcome {
+    match finalize(source, raw_content) {
+        EnhanceOutcome::Enhanced { ref text, .. }
+            if integrity::is_meaningful(source) && !integrity::same_aion_wording(source, text) =>
+        {
+            EnhanceOutcome::raw_fallback(
+                source,
+                FallbackReason::IntegrityRejected(vec![integrity::ViolationKind::ContentDrift]),
+            )
+        }
+        outcome => outcome,
+    }
+}
+
 /// Map a provider to the header pairs a request must carry.
 pub fn request_headers(provider: EnhanceProvider) -> &'static [(&'static str, &'static str)] {
     provider.request_headers()
@@ -123,16 +138,24 @@ mod tests {
     #[test]
     fn copilot_url_is_fixed() {
         let target = PromptTarget::github_copilot("gpt-5-mini").unwrap();
-        assert_eq!(chat_completions_url(&target), COPILOT_CHAT_COMPLETIONS_URL);
+        assert_eq!(
+            chat_completions_url(&target).as_deref(),
+            Some(COPILOT_CHAT_COMPLETIONS_URL)
+        );
     }
 
     #[test]
     fn openai_url_is_derived_from_the_scope() {
         let target = openai_target("gpt-5-mini");
         assert_eq!(
-            chat_completions_url(&target),
-            "https://api.openai.com/v1/chat/completions"
+            chat_completions_url(&target).as_deref(),
+            Some("https://api.openai.com/v1/chat/completions")
         );
+    }
+
+    #[test]
+    fn local_aion_has_no_http_endpoint() {
+        assert_eq!(chat_completions_url(&PromptTarget::local_aion()), None);
     }
 
     #[test]

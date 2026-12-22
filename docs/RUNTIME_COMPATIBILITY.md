@@ -55,3 +55,18 @@ must pass on Snapdragon X Elite:
 Parakeet NPU artifacts must be compiled with
 `--qairt_version 2.45`; the AI Hub job URL and requested options are
 stored next to the downloaded context binary as provenance.
+
+## Local Aion cleanup
+
+Aion uses the public Microsoft Aion 1.0 Instruct 2.3B checkpoint, converted
+to mixed W8A16 and compiled for Snapdragon X Elite with QAIRT 2.53. The
+512-slot AI Hub contexts are `jprzzdv75` (prefill) and `jp4zz4l1g` (decoder).
+Their QNN EP 2.9.0 is a hash-pinned, on-demand download from the official
+release, not part of the shared ASR tuple. The Aion helper process loads
+the app's ONNX Runtime 1.24.4 with that newer plugin and disables CPU EP
+fallback for both sessions. It reuses the loaded contexts across requests.
+
+On Snapdragon X Elite, `openwritr.exe --self-check --aion` checks the actual
+cleanup path without opening any windows. It uses synthetic English and
+German text and verifies that an oversized input is returned untouched.
+It can download the model and runtime on first use.

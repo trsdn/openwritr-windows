@@ -10,6 +10,7 @@ use thiserror::Error;
 
 /// Fixed base URL for the GitHub Copilot chat completions endpoint.
 pub const COPILOT_CHAT_COMPLETIONS_URL: &str = "https://api.githubcopilot.com/chat/completions";
+pub const LOCAL_AION_MODEL_ID: &str = "microsoft/Aion-1.0-Instruct-2.3B";
 
 /// The LLM provider used for the transcription cleanup pass.
 ///
@@ -24,6 +25,9 @@ pub enum EnhanceProvider {
     /// Any OpenAI-compatible `/chat/completions` endpoint (bearer API key).
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
+    /// Local Aion Instruct inference on a supported Snapdragon NPU.
+    #[serde(rename = "local_aion")]
+    LocalAion,
 }
 
 impl EnhanceProvider {
@@ -33,6 +37,7 @@ impl EnhanceProvider {
         match self {
             EnhanceProvider::GithubCopilot => "github_copilot",
             EnhanceProvider::OpenAiCompatible => "openai_compatible",
+            EnhanceProvider::LocalAion => "local_aion",
         }
     }
 
@@ -42,15 +47,17 @@ impl EnhanceProvider {
         match raw {
             "github_copilot" => Ok(EnhanceProvider::GithubCopilot),
             "openai_compatible" => Ok(EnhanceProvider::OpenAiCompatible),
+            "local_aion" => Ok(EnhanceProvider::LocalAion),
             other => Err(UnknownProvider(other.to_string())),
         }
     }
 
     /// Every provider, in stable order — handy for building UI pickers.
-    pub const fn all() -> [EnhanceProvider; 2] {
+    pub const fn all() -> [EnhanceProvider; 3] {
         [
             EnhanceProvider::GithubCopilot,
             EnhanceProvider::OpenAiCompatible,
+            EnhanceProvider::LocalAion,
         ]
     }
 
@@ -72,7 +79,7 @@ impl EnhanceProvider {
                     concat!("OpenWritr/", env!("CARGO_PKG_VERSION")),
                 ),
             ],
-            EnhanceProvider::OpenAiCompatible => &[],
+            EnhanceProvider::OpenAiCompatible | EnhanceProvider::LocalAion => &[],
         }
     }
 }
@@ -96,6 +103,7 @@ mod tests {
             EnhanceProvider::OpenAiCompatible.as_str(),
             "openai_compatible"
         );
+        assert_eq!(EnhanceProvider::LocalAion.as_str(), "local_aion");
     }
 
     #[test]
@@ -107,6 +115,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&EnhanceProvider::OpenAiCompatible).unwrap(),
             "\"openai_compatible\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EnhanceProvider::LocalAion).unwrap(),
+            "\"local_aion\""
         );
     }
 
@@ -129,6 +141,10 @@ mod tests {
             EnhanceProvider::from_settings_str("openai_compatible").unwrap(),
             EnhanceProvider::OpenAiCompatible
         );
+        assert_eq!(
+            EnhanceProvider::from_settings_str("local_aion").unwrap(),
+            EnhanceProvider::LocalAion
+        );
     }
 
     #[test]
@@ -150,5 +166,6 @@ mod tests {
         assert!(EnhanceProvider::OpenAiCompatible
             .request_headers()
             .is_empty());
+        assert!(EnhanceProvider::LocalAion.request_headers().is_empty());
     }
 }

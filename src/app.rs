@@ -630,6 +630,7 @@ fn cleanup_notice_kind(reason: &FallbackReason) -> NoticeKind {
         | FallbackReason::RequestFailed
         | FallbackReason::ResponseUnparseable => NoticeKind::ProviderWarning,
         FallbackReason::EmptyCandidate
+        | FallbackReason::LocalContextLimit
         | FallbackReason::IntegrityRejected(_)
         | FallbackReason::ValidatorError => NoticeKind::RawFallback,
     }
@@ -1526,6 +1527,9 @@ impl AppHandler {
             }
             FallbackReason::RequestFailed => {
                 format!("Provider request failed; raw transcript was {action}")
+            }
+            FallbackReason::LocalContextLimit => {
+                format!("Transcript is too long for Local Aion; raw transcript was {action}")
             }
             FallbackReason::ResponseUnparseable => {
                 format!("Provider response was invalid; raw transcript was {action}")
